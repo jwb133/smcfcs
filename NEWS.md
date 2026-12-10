@@ -1,3 +1,21 @@
+Version 2.2.0
+
+* `smcfcs.flexsurv()` now supports covariates imputed using `norm`, `latnorm` or
+  `poisson` which have time-varying effects (i.e. appear in `gamma1()`,
+  `gamma2()`, ... terms in `smformula`, directly or through a passive variable).
+  Previously this gave an error, because the rejection sampling bound used by
+  smcfcs is not valid in this case. Such covariates are now imputed using an
+  independence Metropolis-Hastings step, with the covariate model as proposal
+  distribution. The number of steps per iteration is set by the new `mhSteps`
+  argument (default 25). With `noisy = TRUE`, the acceptance rate is printed
+  for each such variable and iteration.
+
+* Fixed a bug in `smcfcs.flexsurv()` with `k = 0`: after the first iteration of
+  each imputation, refitting the outcome model failed (reported as
+  "Flexsurv fit failed" warnings), so the substantive model fitted in the
+  first iteration was used throughout. This could bias results. Analyses using
+  `k = 0` with earlier versions should be re-run.
+
 Version 2.1.0
 
 * New function `smcfcs.cycle()`, which runs a single SMC-FCS cycle on a completed

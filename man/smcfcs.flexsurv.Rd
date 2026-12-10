@@ -13,7 +13,8 @@ smcfcs.flexsurv(
   imputeTimes = FALSE,
   censtime = NULL,
   originalKnots = TRUE,
-  ...
+  ...,
+  mhSteps = 25
 )
 }
 \arguments{
@@ -50,6 +51,12 @@ based on the current observed+imputed event times, according to the chosen
 value of \code{k}.}
 
 \item{...}{Additional arguments to pass on to \link[smcfcs]{smcfcs}}
+
+\item{mhSteps}{Number of Metropolis-Hastings steps used per iteration to impute
+each norm, latnorm or poisson variable which has a time-varying effect.
+Setting \code{noisy=TRUE} prints, for each such variable and iteration, the
+Metropolis-Hastings acceptance rate and the number of values not updated.
+Low acceptance or many values not updated suggest increasing \code{mhSteps}.}
 }
 \description{
 Multiply imputes missing covariate values and event times using substantive model compatible
@@ -73,9 +80,14 @@ by using the \code{censtime} argument. If some individuals have their time-to-ev
 outcome completely missing and you want to impute this, they should have a time of zero
 and the event indicator set to zero.
 
-\code{smcfcs.flexsurv} will not let you impute using norm, latnorm or poisson methods
-for variables that are allowed to have time-varying effects, because the usual
-rejection sampling bound used by smcfcs is not valid in this setting.
+For variables imputed using norm, latnorm or poisson, \code{smcfcs} usually
+samples from the covariate's full conditional distribution using rejection
+sampling. The bound this uses for such variables is not valid for variables with time-varying
+effects (i.e. which appear in a \code{gamma1()}, \code{gamma2()}, ... term in
+\code{smformula}). For such variables \code{smcfcs.flexsurv} instead uses an
+independence Metropolis-Hastings step, with the covariate model as the proposal
+distribution and the variable's value from the previous iteration as the
+current state. \code{mhSteps} steps are taken per variable per iteration.
 
 \code{\link[flexsurv]{flexsurvspline}} sometimes fails during model fitting.
 If/when this occurs, \code{smcfcs.flexsurv} takes a posterior draw based

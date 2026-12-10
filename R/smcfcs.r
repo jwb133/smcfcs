@@ -239,7 +239,7 @@ setupNames <- c(
   "nTimePoints", "subcoCol", "subcoMembers", "subco.weight", "list.times",
   "smcfcsid", "smformula2", "noncases", "num.sampriskset", "smcovnames",
   "smcovcols", "partialVars", "fullObsVars", "passiveVars",
-  "index_restrictions", "restrictions_work", "originaldata"
+  "index_restrictions", "restrictions_work", "originaldata", "mhVars"
 )
 utils::globalVariables(setupNames)
 
@@ -280,16 +280,22 @@ smcfcs.setup <- function(originaldata, smtype, smformula, method, errorProneMatr
     if ((sum(is.na(d))+sum(is.na(originaldata[,timeCol])))>0) {
       stop("Event indicator and time variables should not have NAs.")
     }
-    # stop if time-varying effects of a variable for which rejection
-    # sampling would be used has been specified, since bound is not correct
-    # in this case
+    # Covariates with time-varying effects that would otherwise be imputed by
+    # rejection sampling. The rejection sampling bound is not valid for these,
+    # so they are imputed using Metropolis-Hastings instead
+    mhVars <- integer(0)
     if (grepl("gamma",smformula)==TRUE) {
       timeVaryingVars <- extract_gamma_values(smformula)
-      for (i in 1:length(timeVaryingVars)) {
-        if ((method[which(colnames(originaldata)==timeVaryingVars[i])] %in% c("norm", "latnorm", "poisson"))==TRUE) {
-          stop("You cannot use method norm/latnorm/poisson for covariates with time-varying effects (yet).")
-        }
-      }
+      rjMethods <- c("norm", "latnorm", "poisson")
+      regMethods <- c("", rjMethods, "logreg", "brlogreg", "podds", "mlogit")
+      # passive variables (e.g. xsq = x^2) that have time-varying effects
+      tvPassive <- which((colnames(originaldata) %in% timeVaryingVars) &
+                           !(method %in% regMethods))
+      # variables used in defining those passive variables
+      tvPassiveInputs <- unique(unlist(lapply(method[tvPassive],
+                                              function(expr) all.vars(parse(text = expr)))))
+      mhVars <- which((colnames(originaldata) %in% c(timeVaryingVars, tvPassiveInputs)) &
+                        (method %in% rjMethods))
     }
   } else if (smtype == "coxph") {
     timeCol <- (1:dim(originaldata)[2])[colnames(originaldata) %in% toString(as.formula(smformula)[[2]][[2]])]
@@ -943,7 +949,7 @@ smcfcs.cycle <- function(data, r, smtype, smformula, method, predictorMatrix = N
             } else {
               flexsurv::flexsurvspline(as.formula(smformula), data,
                                        scale="hazard",
-                                       knots=ymod$knots[2:(length(ymod$knots)-1)],
+                                       knots=ymod$knots[-c(1, length(ymod$knots))],
                                        inits=flexsurvEsts)
             }
           },
@@ -1144,6 +1150,51 @@ smcfcs.cycle <- function(data, r, smtype, smformula, method, predictorMatrix = N
 
       # update passive variables
       data <- updatePassiveVars(data, method, passiveVars)
+    } else if ((smtype == "flexsurv") && (targetCol %in% mhVars)) {
+      # Independence Metropolis-Hastings step, used in place of rejection
+      # sampling for flexsurv covariates with time-varying effects, for which
+      # the rejection sampling bound is not valid.
+      # Target: f(x | z, t, d) propto f(t, d | x, z) f(x | z).
+      # Proposal: the covariate model f(x | z), so f(x | z) cancels and the
+      # acceptance ratio is f(t, d | x*, z) / f(t, d | x, z).
+      # The current state x is the value imputed in the previous iteration
+      # (or the initial value in the first iteration). A fixed number of steps
+      # is always taken.
+      mhSteps <- if (is.null(extraArgs$mhSteps)) 25 else extraArgs$mhSteps
+      if (length(imputationNeeded) > 0) {
+        nImp <- length(imputationNeeded)
+        if ((method[targetCol] == "norm") | (method[targetCol] == "latnorm")) {
+          sdProp <- rep_len(newsigmasq, n)[imputationNeeded]^0.5
+        }
+        logDensCurrent <- flexsurvLogDens(ymod, data[imputationNeeded, ], timeCol, dCol)
+        nAccepted <- 0
+        everAccepted <- rep(FALSE, nImp)
+        for (step in seq_len(mhSteps)) {
+          xCurrent <- data[imputationNeeded, targetCol]
+          if ((method[targetCol] == "norm") | (method[targetCol] == "latnorm")) {
+            xProp <- rnorm(nImp, xfitted[imputationNeeded], sdProp)
+          } else if (method[targetCol] == "poisson") {
+            xProp <- rpois(nImp, xfitted[imputationNeeded])
+          }
+          data[imputationNeeded, targetCol] <- xProp
+          data <- updatePassiveVars(data, method, passiveVars)
+          logDensProp <- flexsurvLogDens(ymod, data[imputationNeeded, ], timeCol, dCol)
+          accept <- log(runif(nImp)) < (logDensProp - logDensCurrent)
+          # a proposal giving a non-finite density is rejected
+          accept[is.na(accept)] <- FALSE
+          data[imputationNeeded, targetCol] <- ifelse(accept, xProp, xCurrent)
+          logDensCurrent <- ifelse(accept, logDensProp, logDensCurrent)
+          nAccepted <- nAccepted + sum(accept)
+          everAccepted <- everAccepted | accept
+        }
+        if (noisy == TRUE) {
+          message(sprintf("Metropolis-Hastings for %s: acceptance rate %.2f; %d of %d values not updated in this iteration",
+                          colnames(data)[targetCol], nAccepted / (mhSteps * nImp),
+                          sum(!everAccepted), nImp))
+        }
+        # passive variables must match the retained values
+        data <- updatePassiveVars(data, method, passiveVars)
+      }
     } else {
       # use rejection sampling
       # first draw for all subjects who need imputing, using a small number of attempts
@@ -1390,7 +1441,7 @@ smcfcs.cycle <- function(data, r, smtype, smformula, method, predictorMatrix = N
               # use knots based on fit to original dataset where censored times had not been imputed
               flexsurv::flexsurvspline(as.formula(smformula), data,
                                        scale="hazard",
-                                       knots=ymod$knots[2:(length(ymod$knots)-1)],
+                                       knots=ymod$knots[-c(1, length(ymod$knots))],
                                        inits=flexsurvEsts)
             }
           },
@@ -1708,9 +1759,9 @@ dtsamOutcomeDens <- function(inputData, timeEffects, outcomeModBeta, nTimePoints
   exp(logSurvProbIndividual + inputData[, dCol] * log(prob[cbind(1:inputDataN, inputData[, timeCol])]))
 }
 
-# this helper function is used in a check for smcfcs.flexsurv
-# it is used to extract names of variables which are being modelled
-# using time-varying effects
+# this helper function is used by smcfcs.flexsurv to find which covariates
+# are modelled with time-varying effects (gamma terms), which are then
+# imputed using Metropolis-Hastings rather than rejection sampling
 extract_gamma_values <- function(s) {
   # Define the regex pattern: "gamma" followed by digits, then capture what's inside the parentheses.
   pattern <- "gamma\\d+\\(([^)]+)\\)"
@@ -1732,3 +1783,19 @@ extract_gamma_values <- function(s) {
   return(unique(extracted))
 }
 
+# log of the flexsurv outcome density/likelihood contribution
+# d*log h(t|x) - H(t|x), for each row of newdata, using the model object whose
+# parameters (res.t) have been overwritten with a posterior draw
+flexsurvLogDens <- function(ymod, newdata, timeCol, dCol) {
+  tt <- newdata[, timeCol]
+  cumhaz <- summary(ymod, newdata = newdata, type = "cumhaz", ci = FALSE,
+                    t = tt, cross = FALSE, tidy = TRUE)[["est"]]
+  dd <- newdata[, dCol]
+  logHaz <- rep(0, length(tt))
+  if (any(dd == 1)) {
+    haz <- summary(ymod, newdata = newdata[dd == 1, , drop = FALSE], type = "hazard",
+                   ci = FALSE, t = tt[dd == 1], cross = FALSE, tidy = TRUE)[["est"]]
+    logHaz[dd == 1] <- log(haz)
+  }
+  logHaz - cumhaz
+}
