@@ -458,6 +458,44 @@ test_that("Flexsurv imputation of normal covariate with time-varying effect (MH)
   )
 })
 
+
+test_that("Flexsurv imputation of binary covariate with time-varying effect (MH) is approximately unbiased", {
+  skip_on_cran()
+  expect_equal(
+    {
+      set.seed(6123)
+      n <- 10000
+      x <- 1*(runif(n)<0.5)
+      z <- x+rnorm(n)
+      # log H(t|x,z) = x + z + (2 + 0.5x) log(t), i.e. flexsurvspline k=0 model with
+      # gamma0=0, gamma1=2, x=1, z=1, gamma1(x)=0.5
+      shape <- 2 + 0.5 * x
+      t <- (-log(runif(n)) / exp(x + z))^(1 / shape)
+      d <- 1 * (t < 2)
+      t[d == 0] <- 2
+      # MAR given z and d, roughly 58% missing; complete case analysis is biased
+      x[runif(n) < plogis(-1 + z + d)] <- NA
+
+      simData <- data.frame(t, d, x, z)
+
+      imps <- smcfcs.flexsurv(simData,
+                              smformula = "Surv(t, d)~x+z+gamma1(x)",
+                              method = c("", "", "logreg", ""),
+                              k = 0, m = 10, numit = 10
+      )
+      library(mitools)
+      impobj <- imputationList(imps$impDatasets)
+      models <- with(impobj, flexsurv::flexsurvspline(Surv(t, d) ~ x + z + gamma1(x), k = 0))
+      MIcombineRes <- summary(MIcombine(models))
+      # 95% CIs include true values
+      truth <- c(x = 1, z = 1, "gamma1(x)" = 0.5)
+      all((MIcombineRes[names(truth), "(lower"] < truth) &
+            (MIcombineRes[names(truth), "upper)"] > truth))
+    },
+    TRUE
+  )
+})
+
 test_that("Flexsurv imputation of Poisson covariate with time-varying effect (MH) is approximately unbiased", {
   skip_on_cran()
   expect_equal(
@@ -488,6 +526,82 @@ test_that("Flexsurv imputation of Poisson covariate with time-varying effect (MH
       MIcombineRes <- summary(MIcombine(models))
       # 95% CIs include true values
       truth <- c(x = 0.5, z = 1, "gamma1(x)" = 0.3)
+      all((MIcombineRes[names(truth), "(lower"] < truth) &
+            (MIcombineRes[names(truth), "upper)"] > truth))
+    },
+    TRUE
+  )
+})
+
+test_that("Flexsurv imputation of binary covariate with time-varying effect, spline baseline (k=2), is approximately unbiased", {
+  skip_on_cran()
+  expect_equal(
+    {
+      set.seed(2026)
+      n <- 10000
+      z <- rnorm(n)
+      x <- 1 * (runif(n) < plogis(z))
+      # Royston-Parmar spline model with knots (on log time scale):
+      # log H(t|x,z) = s(log t; gamma) + x + z + 0.25 x log(t)
+      kn <- log(c(0.05, 0.4, 1, 3))
+      G <- cbind(0 + x + z, 1.5 + 0.25 * x, 0.15, -0.35)
+      t <- flexsurv::rsurvspline(n, gamma = G, knots = kn)
+      d <- 1 * (t < 1.5)
+      t[d == 0] <- 1.5
+      # MAR given z and d, roughly 50% missing; complete case analysis is biased
+      x[runif(n) < plogis(-1 + z + d)] <- NA
+
+      simData <- data.frame(t, d, x, z)
+
+      imps <- smcfcs.flexsurv(simData,
+                              smformula = "Surv(t, d)~x+z+gamma1(x)",
+                              method = c("", "", "logreg", ""),
+                              k = 2, m = 10, numit = 10
+      )
+      library(mitools)
+      impobj <- imputationList(imps$impDatasets)
+      models <- with(impobj, flexsurv::flexsurvspline(Surv(t, d) ~ x + z + gamma1(x), k = 2))
+      MIcombineRes <- summary(MIcombine(models))
+      # 95% CIs include true values
+      truth <- c(x = 1, z = 1, "gamma1(x)" = 0.25)
+      all((MIcombineRes[names(truth), "(lower"] < truth) &
+            (MIcombineRes[names(truth), "upper)"] > truth))
+    },
+    TRUE
+  )
+})
+
+test_that("Flexsurv imputation of normal covariate with time-varying effect (MH), spline baseline (k=2), is approximately unbiased", {
+  skip_on_cran()
+  expect_equal(
+    {
+      set.seed(2026)
+      n <- 10000
+      z <- rnorm(n)
+      x <- 0.5 * z + rnorm(n, sd = 0.5)
+      # Royston-Parmar spline model with knots (on log time scale):
+      # log H(t|x,z) = s(log t; gamma) + x + z + 0.25 x log(t)
+      kn <- log(c(0.05, 0.4, 1, 3))
+      G <- cbind(0 + x + z, 1.5 + 0.25 * x, 0.15, -0.35)
+      t <- flexsurv::rsurvspline(n, gamma = G, knots = kn)
+      d <- 1 * (t < 1.5)
+      t[d == 0] <- 1.5
+      # MAR given z and d, roughly 50% missing; complete case analysis is biased
+      x[runif(n) < plogis(-1 + z + d)] <- NA
+
+      simData <- data.frame(t, d, x, z)
+
+      imps <- smcfcs.flexsurv(simData,
+                              smformula = "Surv(t, d)~x+z+gamma1(x)",
+                              method = c("", "", "norm", ""),
+                              k = 2, m = 10, numit = 10
+      )
+      library(mitools)
+      impobj <- imputationList(imps$impDatasets)
+      models <- with(impobj, flexsurv::flexsurvspline(Surv(t, d) ~ x + z + gamma1(x), k = 2))
+      MIcombineRes <- summary(MIcombine(models))
+      # 95% CIs include true values
+      truth <- c(x = 1, z = 1, "gamma1(x)" = 0.25)
       all((MIcombineRes[names(truth), "(lower"] < truth) &
             (MIcombineRes[names(truth), "upper)"] > truth))
     },
