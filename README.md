@@ -5,7 +5,6 @@ smcfcs is an R package implementing Substantive Model Compatibly Fully Condition
 To install the latest GitHub development version, run:
 
 ```r
-install.packages("devtools")
-
-devtools::install_github("jwb133/smcfcs")
+install.packages("pak")
+pak::pak("jwb133/smcfcs")
 ```
